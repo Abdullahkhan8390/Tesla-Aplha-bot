@@ -8,29 +8,29 @@ from datetime import datetime, time as dtime, timedelta
 # ============ CONFIG ============
 TICKER              = "TSLA"
 MAX_SIGNALS_PER_DAY = 3
-MIN_RR              = 2.0          # min risk:reward
-MIN_SCORE           = 6            # out of 10 — strict = fewer signals
+MIN_SCORE           = 6
+SL_ATR              = 1.5
+TP1_ATR             = 3.0
+TP2_ATR             = 5.0
 TG_TOKEN            = os.environ.get("TG_TOKEN", "")
 TG_CHAT             = os.environ.get("TG_CHAT_ID", "")
 FINNHUB_KEY         = os.environ.get("FINNHUB_KEY", "")
 STATE_FILE          = "state.json"
+TRADES_FILE         = "trades.json"
 NY                  = pytz.timezone("America/New_York")
 # ================================
 
 def send(text):
-    if not TG_TOKEN:
-        print(text); return
+    if not TG_TOKEN: print(text); return
     requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                  json={"chat_id": TG_CHAT, "text": text,
-                        "parse_mode": "HTML",
-                        "disable_web_page_preview": True}, timeout=20)
+        json={"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML",
+              "disable_web_page_preview": True}, timeout=20)
 
-def load_state():
-    try:    return json.load(open(STATE_FILE))
-    except: return {}
+def load_json(f, default):
+    try: return json.load(open(f))
+    except: return default
 
-def save_state(s):
-    json.dump(s, open(STATE_FILE, "w"))
+def save_json(f, d): json.dump(d, open(f, "w"), indent=2)
 
 # ---------- DATA ----------
 def live_quote():
@@ -54,9 +54,9 @@ def daily():
 
 def add_indicators(df):
     c = df["Close"]
-    df["ema9"]   = c.ewm(span=9,  adjust=False).mean()
-    df["ema21"]  = c.ewm(span=21, adjust=False).mean()
-    df["ema50"]  = c.ewm(span=50, adjust=False).mean()
+    df["ema9"]  = c.ewm(span=9,  adjust=False).mean()
+    df["ema21"] = c.ewm(span=21, adjust=False).mean()
+    df["ema50"] = c.ewm(span=50, adjust=False).mean()
     d = c.diff()
     up = d.clip(lower=0).rolling(14).mean(); dn = (-d.clip(upper=0)).rolling(14).mean()
     df["rsi"] = 100 - 100/(1 + up/dn)
@@ -75,8 +75,8 @@ def get_levels(df_today, df_daily):
     pre  = df_today[[c < dtime(9,30) for c in times]]
     orr  = df_today[(times >= dtime(9,30)) & (times < dtime(9,45))]
     f = lambda s, fn: float(fn(s)) if len(s) else None
-    return pdc, pdh, pdl, f(pre["High"], "max"), f(pre["Low"], "min"), \
-           f(orr["High"], "max"), f(orr["Low"], "min")
+    return pdc, pdh, pdl, f(pre["High"],"max"), f(pre["Low"],"min"), \
+           f(orr["High"],"max"), f(orr["Low"],"min")
 
 # ---------- FUNDAMENTALS ----------
 def earnings_info():
@@ -104,9 +104,9 @@ def news_today():
     try:
         today = datetime.utcnow().date()
         r = requests.get("https://finnhub.io/api/v1/company-news",
-                         params={"symbol": TICKER, "from": today.isoformat(),
-                                 "to": (today+timedelta(days=1)).isoformat(),
-                                 "token": FINNHUB_KEY}, timeout=15).json()
+            params={"symbol": TICKER, "from": today.isoformat(),
+                    "to": (today+timedelta(days=1)).isoformat(),
+                    "token": FINNHUB_KEY}, timeout=15).json()
         return r[:4]
     except Exception: return []
 
@@ -130,6 +130,101 @@ def smart_money():
     except Exception: out["holders"] = []
     return out
 
+# ---------- TRADE TRACKING ----------
+def load_trades():
+    return load_json(TRADES_FILE, {"trades": []})
+
+def save_trades(t): save_json(TRADES_FILE, t)
+
+def register_trade(side, entry, sl, tp1, tp2, atr):
+    t = load_trades()
+    tid = f"T{len(t['trades'])+1:03d}"
+    t['trades'].append({
+        "id": tid, "date": str(datetime.now(NY).date()),
+        "side": side, "entry": round(entry,2), "sl": round(sl,2),
+        "tp1": round(tp1,2), "tp2": round(tp2,2), "atr": round(atr,2),
+        "status": "OPEN", "tp1_hit": False, "tp2_hit": False, "sl_hit": False,
+        "opened_at": datetime.now(NY).isoformat(),
+        "closed_at": None, "result": None, "pnl_r": None
+    })
+    save_trades(t); return tid
+
+def check_open_trades(price):
+    t = load_trades(); updates = []
+    for tr in t['trades']:
+        if tr['status'] != 'OPEN': continue
+        # expire after 5 days
+        try:
+            opened = datetime.fromisoformat(tr['opened_at'])
+            if (datetime.now(NY) - opened).days > 5:
+                tr['status'] = 'CLOSED'; tr['result'] = 'EXPIRED'; tr['pnl_r'] = 0.0
+                tr['closed_at'] = datetime.now(NY).isoformat(); updates.append(tr); continue
+        except: pass
+        if tr['side'] == 'LONG':
+            if price <= tr['sl']:
+                tr['status']='CLOSED'; tr['sl_hit']=True; tr['result']='LOSS'; tr['pnl_r']=-1.0
+                tr['closed_at']=datetime.now(NY).isoformat(); updates.append(tr)
+            elif price >= tr['tp2']:
+                tr['status']='CLOSED'; tr['tp2_hit']=True; tr['result']='WIN_TP2'
+                tr['pnl_r']=round((tr['tp2']-tr['entry'])/(tr['entry']-tr['sl']),2)
+                tr['closed_at']=datetime.now(NY).isoformat(); updates.append(tr)
+            elif price >= tr['tp1'] and not tr['tp1_hit']:
+                tr['tp1_hit']=True; tr['sl']=tr['entry']; updates.append(tr)
+        else:
+            if price >= tr['sl']:
+                tr['status']='CLOSED'; tr['sl_hit']=True; tr['result']='LOSS'; tr['pnl_r']=-1.0
+                tr['closed_at']=datetime.now(NY).isoformat(); updates.append(tr)
+            elif price <= tr['tp2']:
+                tr['status']='CLOSED'; tr['tp2_hit']=True; tr['result']='WIN_TP2'
+                tr['pnl_r']=round((tr['entry']-tr['tp2'])/(tr['sl']-tr['entry']),2)
+                tr['closed_at']=datetime.now(NY).isoformat(); updates.append(tr)
+            elif price <= tr['tp1'] and not tr['tp1_hit']:
+                tr['tp1_hit']=True; tr['sl']=tr['entry']; updates.append(tr)
+    save_trades(t)
+    for tr in updates: trade_update_alert(tr)
+
+def trade_update_alert(tr):
+    if tr['result'] == 'WIN_TP2':
+        send(f"""🎯 <b>TP2 HIT — {tr['id']}</b>
+{tr['side']} closed at TP2
+Entry ${tr['entry']:.2f} → TP2 ${tr['tp2']:.2f}
+<b>+{tr['pnl_r']:.2f}R</b> ✅""")
+    elif tr['result'] == 'LOSS':
+        send(f"""❌ <b>STOPPED — {tr['id']}</b>
+{tr['side']} hit SL
+Entry ${tr['entry']:.2f} → SL ${tr['sl']:.2f}
+<b>-1.00R</b>""")
+    elif tr.get('tp1_hit') and tr['status'] == 'OPEN':
+        send(f"""⚡ <b>{tr['id']} TP1 HIT</b>
+{tr['side']} entry ${tr['entry']:.2f} → TP1 ${tr['tp1']:.2f}
+<b>SL moved to breakeven</b>
+50% book karo, baqi TP2 tak""")
+
+def stats_text():
+    trades = load_trades()['trades']
+    closed = [x for x in trades if x['status'] == 'CLOSED']
+    wins   = [x for x in closed if x['result'] == 'WIN_TP2']
+    losses = [x for x in closed if x['result'] == 'LOSS']
+    opened = [x for x in trades if x['status'] == 'OPEN']
+    total_r = sum(x['pnl_r'] for x in closed if x['pnl_r'] is not None)
+    wr = len(wins)/len(closed)*100 if closed else 0
+    msg = f"""📊 <b>TSLA BOT STATS</b>
+<b>Total Signals:</b> {len(trades)}
+<b>Closed:</b> {len(closed)}  |  <b>Open:</b> {len(opened)}
+<b>Wins (TP2):</b> {len(wins)}
+<b>Losses (SL):</b> {len(losses)}
+<b>Win Rate:</b> {wr:.1f}%
+<b>Total P&L:</b> {total_r:+.2f}R
+
+<b>Last 5 Trades:</b>"""
+    for x in trades[-5:]:
+        emoji = {"WIN_TP2":"✅","LOSS":"❌","EXPIRED":"⚪","OPEN":"🟡"}.get(x['result'] or 'OPEN','?')
+        pnl = f"{x['pnl_r']:+.2f}R" if x['pnl_r'] is not None else "open"
+        msg += f"\n{emoji} {x['id']} {x['side']} {x['date']} — {pnl}"
+    if len(trades) == 0:
+        msg += "\n\nPehla signal abhi nahi aya. Market open hone par aayega."
+    return msg
+
 # ---------- ALERTS ----------
 def fmt_earnings(earn):
     lines = ["📅 <b>EARNINGS</b>"]
@@ -142,15 +237,12 @@ def fmt_earnings(earn):
 
 def fmt_news(news):
     if not news: return "📰 <b>NEWS</b>\n   Koi major news nahi"
-    lines = ["📰 <b>NEWS</b>"]
-    for n in news:
-        lines.append(f"   • {n['headline'][:70]} <i>({n['source']})</i>")
-    return "\n".join(lines)
+    return "📰 <b>NEWS</b>\n" + "\n".join(f"   • {n['headline'][:70]} <i>({n['source']})</i>" for n in news)
 
 def fmt_sm(sm):
     pcr = sm.get("pcr")
     bias = "Bullish tilt" if pcr and pcr < 0.8 else ("Bearish tilt" if pcr and pcr > 1.2 else "Neutral")
-    lines = [f"🐋 <b>SMART MONEY</b>",
+    lines = ["🐋 <b>SMART MONEY</b>",
              f"   Put/Call: {pcr} ({bias})" if pcr else "   Put/Call: N/A",
              f"   Short % float: {(sm.get('short_pct') or 0)*100:.2f}%",
              f"   Institutions: {(sm.get('inst_pct') or 0)*100:.1f}%"]
@@ -161,7 +253,7 @@ def fmt_sm(sm):
 def open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl, earn, news, sm):
     gap = (price - pdc)/pdc*100
     dirn = "GAP UP 🟢" if gap > .3 else ("GAP DOWN 🔴" if gap < -.3 else "FLAT ⚪")
-    body = f"""🔔 <b>TSLA MARKET OPEN</b> — {datetime.now(NY).strftime('%a %d %b')}
+    send(f"""🔔 <b>TSLA MARKET OPEN</b> — {datetime.now(NY).strftime('%a %d %b')}
 
 💰 <b>${price:.2f}</b>   |   {dirn} {gap:+.2f}%
    Prev Close: ${pdc:.2f}
@@ -180,25 +272,20 @@ def open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl, earn, news, sm):
 🎯 <b>SCENARIOS</b>
    Bull &gt; ${pdh:.2f} → T {pdh*1.015:.2f}
    Bear &lt; ${pdl:.2f} → T {pdl*0.985:.2f}
-   Beech me → no trade"""
-    send(body)
+   Beech me → no trade""")
 
-def signal_alert(side, price, atr, notes, sm, earn):
-    sl_d  = 1.5 * atr
-    tp1_d = 3.0 * atr
-    tp2_d = 5.0 * atr
+def signal_alert(side, price, atr, notes, sm, earn, tid):
+    sl_d, tp1_d, tp2_d = SL_ATR*atr, TP1_ATR*atr, TP2_ATR*atr
     if side == "LONG":
-        sl, tp1, tp2 = price - sl_d, price + tp1_d, price + tp2_d
-        head = "🚀 <b>TSLA LONG</b>"
+        sl, tp1, tp2 = price-sl_d, price+tp1_d, price+tp2_d; head="🚀 <b>TSLA LONG</b>"
     else:
-        sl, tp1, tp2 = price + sl_d, price - tp1_d, price - tp2_d
-        head = "🔻 <b>TSLA SHORT</b>"
-    rr = tp2_d / sl_d
+        sl, tp1, tp2 = price+sl_d, price-tp1_d, price-tp2_d; head="🔻 <b>TSLA SHORT</b>"
+    rr = tp2_d/sl_d
     earn_note = f"\n⚠️ Earnings {earn['next_date']} — size chhoti rakho" if earn.get("next_date") else ""
-    send(f"""{head} — Signal {notes['idx']}/{MAX_SIGNALS_PER_DAY}
+    send(f"""{head} — {tid} — Signal {notes['idx']}/{MAX_SIGNALS_PER_DAY}
 
 Entry: <b>${price:.2f}</b>
-SL:    ${sl:.2f}   ({sl_d:.2f})
+SL:    ${sl:.2f}   (1.5 ATR)
 TP1:   ${tp1:.2f}   (R:R 1:2 → 50% book)
 TP2:   ${tp2:.2f}   (R:R 1:{rr:.1f})
 <b>R:R = 1:{rr:.1f} ✅</b>
@@ -208,16 +295,19 @@ TP2:   ${tp2:.2f}   (R:R 1:{rr:.1f})
 🐋 Put/Call {sm.get('pcr') or 'N/A'}{earn_note}
 
 ⚠️ 1% risk max. Not financial advice.""")
-    send("")  # blank for readability — optional
 
 # ---------- MAIN ----------
 def run_once():
-    st  = load_state()
+    st  = load_json(STATE_FILE, {})
     now = datetime.now(NY)
     df  = intraday()
     if df.empty: return
 
     price, _ = live_quote()
+
+    # Check open trades first — updates send honge
+    check_open_trades(price)
+
     pdc, pdh, pdl, pmh, pml, orh, orl = get_levels(df, daily())
     df = add_indicators(df)
     last = df.iloc[-1]
@@ -225,56 +315,67 @@ def run_once():
     e9, e21, e50 = float(last["ema9"]), float(last["ema21"]), float(last["ema50"])
     vwap = float(last["vwap"])
     vol, volma = float(last["Volume"]), float(last["volma"])
-    volx = vol / volma if volma else 1
+    volx = vol/volma if volma else 1
 
-    # -------- 1) OPEN BRIEFING (once per day) --------
+    # 1) OPEN BRIEFING
     if dtime(9,25) <= now.time() <= dtime(9,45) and st.get("briefing_date") != str(now.date()):
         open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
                       earnings_info(), news_today(), smart_money())
-        st["briefing_date"] = str(now.date()); save_state(st)
+        st["briefing_date"] = str(now.date()); save_json(STATE_FILE, st)
 
-    # -------- 2) SIGNAL COUNT CAP --------
+    # 2) DAILY CLOSE SUMMARY (once)
     today = str(now.date())
+    if dtime(16,0) <= now.time() <= dtime(16,30) and st.get("eod_date") != today:
+        send(stats_text()
+             .replace("TSLA BOT STATS","TSLA — MARKET CLOSE SUMMARY"))
+        st["eod_date"] = today; save_json(STATE_FILE, st)
+
+    # 3) SIGNAL CAP
     if st.get("sig_date") != today:
         st["sig_date"], st["sig_count"] = today, 0
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
         return
 
-    # -------- 3) SCORE --------
-    long_s = short_s = 0; tags_l = []; tags_s = []
-    if price > e50:  long_s += 1
-    else:            short_s += 1
-    if e9 > e21:     long_s += 1
-    else:            short_s += 1
-    if price > vwap: long_s += 1
-    else:            short_s += 1
-    if price > pdh:  long_s += 2; tags_l.append("PDH breakout")
-    if price < pdl:  short_s += 2; tags_s.append("PDL breakdown")
-    if pmh and price > pmh: long_s += 1; tags_l.append("PreMkt high")
-    if pml and price < pml: short_s += 1; tags_s.append("PreMkt low")
-    if orh and price > orh: long_s += 1; tags_l.append("OR breakout")
-    if orl and price < orl: short_s += 1; tags_s.append("OR breakdown")
-    if rsi > 55: long_s += 1
-    if rsi < 45: short_s += 1
-    if volx > 1.5:
-        long_s += 1; short_s += 1; tags_l.append("Vol spike"); tags_s.append("Vol spike")
+    # 4) SCORE
+    long_s = short_s = 0; tl=[]; ts=[]
+    if price>e50: long_s+=1
+    else:         short_s+=1
+    if e9>e21:    long_s+=1
+    else:         short_s+=1
+    if price>vwap: long_s+=1
+    else:          short_s+=1
+    if price>pdh:  long_s+=2;  tl.append("PDH breakout")
+    if price<pdl:  short_s+=2; ts.append("PDL breakdown")
+    if pmh and price>pmh: long_s+=1;  tl.append("PreMkt high")
+    if pml and price<pml: short_s+=1; ts.append("PreMkt low")
+    if orh and price>orh: long_s+=1;  tl.append("OR breakout")
+    if orl and price<orl: short_s+=1; ts.append("OR breakdown")
+    if rsi>55: long_s+=1
+    if rsi<45: short_s+=1
+    if volx>1.5: long_s+=1; short_s+=1; tl.append("Vol spike"); ts.append("Vol spike")
 
-    # -------- 4) EMIT (score + cooldown) --------
-    bucket = now.strftime("%Y%m%d%H")  # 1-hour cooldown per direction
+    bucket = now.strftime("%Y%m%d%H")
     def fire(side, score, tags):
         if score < MIN_SCORE: return
         key = f"{side}{bucket}"
         if st.get(key): return
         st["sig_count"] += 1
+        sl_d, tp1_d, tp2_d = SL_ATR*atr, TP1_ATR*atr, TP2_ATR*atr
+        if side=="LONG":  sl,tp1,tp2 = price-sl_d, price+tp1_d, price+tp2_d
+        else:             sl,tp1,tp2 = price+sl_d, price-tp1_d, price-tp2_d
+        tid = register_trade(side, price, sl, tp1, tp2, atr)
         notes = {"idx": st["sig_count"], "rsi": rsi, "volx": volx, "tags": tags}
-        signal_alert(side, price, atr, notes, smart_money(), earnings_info())
-        st[key] = 1; save_state(st)
+        signal_alert(side, price, atr, notes, smart_money(), earnings_info(), tid)
+        st[key]=1; save_json(STATE_FILE, st)
 
-    if long_s > short_s:   fire("LONG",  long_s,  tags_l)
-    elif short_s > long_s: fire("SHORT", short_s, tags_s)
+    if long_s > short_s:   fire("LONG",  long_s,  tl)
+    elif short_s > long_s: fire("SHORT", short_s, ts)
 
 if __name__ == "__main__":
-    if os.getenv("LOOP") == "1":
+    mode = os.getenv("MODE", "normal")
+    if mode == "stats":
+        send(stats_text())
+    elif os.getenv("LOOP") == "1":
         while True:
             try: run_once()
             except Exception as e: print("err", e)
