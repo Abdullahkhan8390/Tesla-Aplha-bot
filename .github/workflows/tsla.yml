@@ -13,9 +13,15 @@ on:
 permissions:
   contents: write
 
+# 🛡️ PREVENTS overlapping runs — state.json corruption ka fix
+concurrency:
+  group: tsla-bot
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 5      # 🛡️ Agar hang ho, 5 min me auto-kill
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +38,7 @@ jobs:
         run: |
           git config user.name "tsla-bot"
           git config user.email "bot@users.noreply.github.com"
+          git pull --rebase 2>/dev/null || true
           git add state.json trades.json signals.csv closes.csv 2>/dev/null || true
           git diff --staged --quiet || git commit -m "auto: state update"
           git push
