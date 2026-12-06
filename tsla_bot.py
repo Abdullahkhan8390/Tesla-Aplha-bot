@@ -1,10 +1,14 @@
-import os, json, time
+import os, sys, json, time
 import requests
 import yfinance as yf
 import pandas as pd
 import pytz
 from datetime import datetime, time as dtime, timedelta
-from signal_logger import log_signal, log_close   # ⬅️ NEW
+try:
+    from signal_logger import log_signal, log_close
+except ImportError:
+    def log_signal(*a, **k): pass
+    def log_close(*a, **k): pass
 
 # ============ CONFIG ============
 TICKER              = "TSLA"
@@ -22,16 +26,36 @@ NY                  = pytz.timezone("America/New_York")
 # ================================
 
 def send(text):
-    if not TG_TOKEN: print(text); return
-    requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-        json={"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML",
-              "disable_web_page_preview": True}, timeout=20)
+    if not TG_TOKEN:
+        print(text); return
+    try:
+        requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            json={"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML",
+                  "disable_web_page_preview": True}, timeout=20)
+    except Exception as e:
+        print("send err", e)
 
 def load_json(f, default):
     try: return json.load(open(f))
     except: return default
 
-def save_json(f, d): json.dump(d, open(f, "w"), indent=2)
+def save_json(f, d):
+    try: json.dump(d, open(f, "w"), indent=2)
+    except Exception as e: print("save_json err", e)
+
+def _market_open():
+    now = datetime.now(NY)
+    if now.weekday() >= 5: return False
+    return dtime(9, 20) <= now.time() <= dtime(16, 30)
+
+def _fresh(df, now, max_min=30):
+    try:
+        return (now - df.index[-1]).total_seconds()/60 <= max_min
+    except Exception:
+        return False
+
+def _f(x, d=2):
+    return f"{x:.{d}f}" if x is not None else "N/A"
 
 # ---------- DATA ----------
 def live_quote():
@@ -39,19 +63,33 @@ def live_quote():
         try:
             r = requests.get(f"https://finnhub.io/api/v1/quote?symbol={TICKER}&token={FINNHUB_KEY}",
                              timeout=15).json()
-            return float(r["c"]), float(r["pc"])
-        except Exception: pass
-    d = yf.Ticker(TICKER).history(period="1d", interval="1m")
-    return float(d["Close"].iloc[-1]), float(d["Close"].iloc[0])
+            c = r.get("c")
+            if c and float(c) > 0:
+                return float(c), float(r.get("pc") or c)
+        except Exception as e: print("finnhub err", e)
+    try:
+        d = yf.Ticker(TICKER).history(period="1d", interval="1m")
+        if d is None or d.empty: return None, None
+        return float(d["Close"].iloc[-1]), float(d["Close"].iloc[0])
+    except Exception as e:
+        print("live_quote err", e); return None, None
 
 def intraday():
-    df = yf.Ticker(TICKER).history(period="5d", interval="5m", prepost=True)
-    if df.empty: return df
-    df.index = df.index.tz_convert(NY)
-    return df.dropna(subset=["Close"])
+    try:
+        df = yf.Ticker(TICKER).history(period="5d", interval="5m", prepost=True)
+        if df is None or df.empty: return None
+        df.index = df.index.tz_convert(NY)
+        df = df.dropna(subset=["Close"])
+        return df if not df.empty else None
+    except Exception as e:
+        print("intraday err", e); return None
 
 def daily():
-    return yf.Ticker(TICKER).history(period="3mo", interval="1d").dropna()
+    try:
+        d = yf.Ticker(TICKER).history(period="3mo", interval="1d").dropna()
+        return d if not d.empty else None
+    except Exception as e:
+        print("daily err", e); return None
 
 def add_indicators(df):
     c = df["Close"]
@@ -59,7 +97,8 @@ def add_indicators(df):
     df["ema21"] = c.ewm(span=21, adjust=False).mean()
     df["ema50"] = c.ewm(span=50, adjust=False).mean()
     d = c.diff()
-    up = d.clip(lower=0).rolling(14).mean(); dn = (-d.clip(upper=0)).rolling(14).mean()
+    up = d.clip(lower=0).rolling(14).mean()
+    dn = (-d.clip(upper=0)).rolling(14).mean()
     df["rsi"] = 100 - 100/(1 + up/dn)
     tr = pd.concat([df["High"]-df["Low"],
                     (df["High"]-c.shift()).abs(),
@@ -69,19 +108,29 @@ def add_indicators(df):
     df["vwap"]  = (df["Volume"]*(df["High"]+df["Low"]+df["Close"])/3).cumsum() / df["Volume"].cumsum()
     return df
 
+def _safe_lvl(s, fn):
+    try:
+        s2 = s.dropna()
+        return float(fn(s2)) if len(s2) else None
+    except Exception:
+        return None
+
 def get_levels(df_today, df_daily):
+    if df_daily is None or len(df_daily) < 2:
+        return (None,) * 7
     prev = df_daily.iloc[-2]
     pdc, pdh, pdl = float(prev["Close"]), float(prev["High"]), float(prev["Low"])
     times = df_today.index.map(lambda t: t.time())
     pre  = df_today[[c < dtime(9,30) for c in times]]
     orr  = df_today[(times >= dtime(9,30)) & (times < dtime(9,45))]
-    f = lambda s, fn: float(fn(s)) if len(s) else None
-    return pdc, pdh, pdl, f(pre["High"],"max"), f(pre["Low"],"min"), \
-           f(orr["High"],"max"), f(orr["Low"],"min")
+    return (pdc, pdh, pdl,
+            _safe_lvl(pre["High"], max), _safe_lvl(pre["Low"], min),
+            _safe_lvl(orr["High"], max), _safe_lvl(orr["Low"], min))
 
 # ---------- FUNDAMENTALS ----------
 def earnings_info():
-    t = yf.Ticker(TICKER); out = {"history": [], "next_date": None, "eps_est_next": None}
+    t = yf.Ticker(TICKER)
+    out = {"history": [], "next_date": None, "eps_est_next": None}
     try:
         ed = t.earnings_dates
         if ed is not None and not ed.empty:
@@ -103,12 +152,12 @@ def earnings_info():
 def news_today():
     if not FINNHUB_KEY: return []
     try:
-        today = datetime.utcnow().date()
+        today = datetime.now(pytz.utc).date()
         r = requests.get("https://finnhub.io/api/v1/company-news",
             params={"symbol": TICKER, "from": today.isoformat(),
                     "to": (today+timedelta(days=1)).isoformat(),
                     "token": FINNHUB_KEY}, timeout=15).json()
-        return r[:4]
+        return r[:4] if isinstance(r, list) else []
     except Exception: return []
 
 def smart_money():
@@ -132,9 +181,7 @@ def smart_money():
     return out
 
 # ---------- TRADE TRACKING ----------
-def load_trades():
-    return load_json(TRADES_FILE, {"trades": []})
-
+def load_trades(): return load_json(TRADES_FILE, {"trades": []})
 def save_trades(t): save_json(TRADES_FILE, t)
 
 def register_trade(side, entry, sl, tp1, tp2, atr):
@@ -157,9 +204,10 @@ def check_open_trades(price):
         try:
             opened = datetime.fromisoformat(tr['opened_at'])
             if (datetime.now(NY) - opened).days > 5:
-                tr['status'] = 'CLOSED'; tr['result'] = 'EXPIRED'; tr['pnl_r'] = 0.0
-                tr['closed_at'] = datetime.now(NY).isoformat(); updates.append(tr); continue
-        except: pass
+                tr['status']='CLOSED'; tr['result']='EXPIRED'; tr['pnl_r']=0.0
+                tr['closed_at']=datetime.now(NY).isoformat()
+                updates.append(tr); continue
+        except Exception: pass
         if tr['side'] == 'LONG':
             if price <= tr['sl']:
                 tr['status']='CLOSED'; tr['sl_hit']=True; tr['result']='LOSS'; tr['pnl_r']=-1.0
@@ -182,10 +230,11 @@ def check_open_trades(price):
                 tr['tp1_hit']=True; tr['sl']=tr['entry']; updates.append(tr)
     save_trades(t)
     for tr in updates:
-        trade_update_alert(tr)
-        if tr.get("status") == "CLOSED":        # ⬅️ NEW
-            try: log_close(tr)                   # ⬅️ NEW
-            except Exception as _e: print("log_close err", _e)   # ⬅️ NEW
+        try: trade_update_alert(tr)
+        except Exception as _e: print("alert err", _e)
+        if tr.get("status") == "CLOSED":
+            try: log_close(tr)
+            except Exception as _e: print("log_close err", _e)
 
 def trade_update_alert(tr):
     if tr['result'] == 'WIN_TP2':
@@ -232,16 +281,22 @@ def stats_text():
 # ---------- ALERTS ----------
 def fmt_earnings(earn):
     lines = ["📅 <b>EARNINGS</b>"]
+    if not earn["history"]:
+        lines.append("   Koi recent earnings report nahi")
     for h in earn["history"]:
-        st = "✅ BEAT" if (h["sur"] or 0) > 0 else "❌ MISS"
-        lines.append(f"   {h['date']}: Est ${h['est']} → Act ${h['act']} ({h['sur']:+.1f}%) {st}")
+        sur = h.get("sur")
+        sur_str = f"{sur:+.1f}%" if isinstance(sur, (int, float)) else "N/A"
+        st = "✅ BEAT" if (sur or 0) > 0 else ("❌ MISS" if (sur or 0) < 0 else "⚪ INLINE")
+        lines.append(f"   {h['date']}: Est ${h['est']} → Act ${h['act']} ({sur_str}) {st}")
     if earn["next_date"]:
         lines.append(f"   ⚠️ Next: {earn['next_date']} (EPS est ${earn['eps_est_next']})")
     return "\n".join(lines)
 
 def fmt_news(news):
-    if not news: return "📰 <b>NEWS</b>\n   Koi major news nahi"
-    return "📰 <b>NEWS</b>\n" + "\n".join(f"   • {n['headline'][:70]} <i>({n['source']})</i>" for n in news)
+    if not news:
+        return "📰 <b>NEWS</b>\n   Koi major news nahi"
+    return "📰 <b>NEWS</b>\n" + "\n".join(
+        f"   • {n.get('headline','')[:70]} <i>({n.get('source','')})</i>" for n in news)
 
 def fmt_sm(sm):
     pcr = sm.get("pcr")
@@ -261,11 +316,11 @@ def open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl, earn, news, sm):
 
 💰 <b>${price:.2f}</b>   |   {dirn} {gap:+.2f}%
    Prev Close: ${pdc:.2f}
-   Pre-Mkt:  H ${pmh:.2f}  L ${pml:.2f}
+   Pre-Mkt:  H ${_f(pmh)}  L ${_f(pml)}
 
 📈 <b>KEY LEVELS</b>
    PDH ${pdh:.2f}  |  PDL ${pdl:.2f}
-   OR15m: {orh:.2f}–{orl:.2f}
+   OR15m: {_f(orh)}–{_f(orl)}
 
 {fmt_earnings(earn)}
 
@@ -304,18 +359,32 @@ TP2:   ${tp2:.2f}   (R:R 1:{rr:.1f})
 def run_once():
     st  = load_json(STATE_FILE, {})
     now = datetime.now(NY)
-    df  = intraday()
-    if df.empty: return
+
+    df = intraday()
+    if df is None or df.empty:
+        print("No intraday data — skipping."); return
+
+    # Fresh data check (holiday/weekend pe spurious signal se bachao)
+    if not _fresh(df, now, 30):
+        print(f"Stale data (last bar {df.index[-1]}) — skipping."); return
 
     price, _ = live_quote()
+    if price is None:
+        print("No live quote — skipping."); return
 
-    # Check open trades first — updates send honge
     check_open_trades(price)
 
-    pdc, pdh, pdl, pmh, pml, orh, orl = get_levels(df, daily())
+    dly = daily()
+    levels = get_levels(df, dly)
+    if levels[0] is None:
+        print("Insufficient daily data — skipping."); return
+    pdc, pdh, pdl, pmh, pml, orh, orl = levels
+
     df = add_indicators(df)
     last = df.iloc[-1]
     atr, rsi = float(last["atr"]), float(last["rsi"])
+    if pd.isna(atr) or pd.isna(rsi) or atr <= 0:
+        print("Indicators not ready (insufficient bars) — skipping."); return
     e9, e21, e50 = float(last["ema9"]), float(last["ema21"]), float(last["ema50"])
     vwap = float(last["vwap"])
     vol, volma = float(last["Volume"]), float(last["volma"])
@@ -323,16 +392,19 @@ def run_once():
 
     # 1) OPEN BRIEFING
     if dtime(9,25) <= now.time() <= dtime(9,45) and st.get("briefing_date") != str(now.date()):
-        open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
-                      earnings_info(), news_today(), smart_money())
-        st["briefing_date"] = str(now.date()); save_json(STATE_FILE, st)
+        try:
+            open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
+                          earnings_info(), news_today(), smart_money())
+            st["briefing_date"] = str(now.date()); save_json(STATE_FILE, st)
+        except Exception as e: print("briefing err", e)
 
-    # 2) DAILY CLOSE SUMMARY (once)
+    # 2) DAILY CLOSE SUMMARY
     today = str(now.date())
     if dtime(16,0) <= now.time() <= dtime(16,30) and st.get("eod_date") != today:
-        send(stats_text()
-             .replace("TSLA BOT STATS","TSLA — MARKET CLOSE SUMMARY"))
-        st["eod_date"] = today; save_json(STATE_FILE, st)
+        try:
+            send(stats_text().replace("TSLA BOT STATS","TSLA — MARKET CLOSE SUMMARY"))
+            st["eod_date"] = today; save_json(STATE_FILE, st)
+        except Exception as e: print("eod err", e)
 
     # 3) SIGNAL CAP
     if st.get("sig_date") != today:
@@ -340,7 +412,7 @@ def run_once():
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
         return
 
-    # 🛡️ MARKET HOURS GUARD — sirf regular session me signal (NEW)
+    # Market hours guard
     if not (dtime(9,35) <= now.time() <= dtime(15,50)):
         return
 
@@ -373,12 +445,14 @@ def run_once():
         else:             sl,tp1,tp2 = price+sl_d, price-tp1_d, price-tp2_d
         tid = register_trade(side, price, sl, tp1, tp2, atr)
         notes = {"idx": st["sig_count"], "rsi": rsi, "volx": volx, "tags": tags}
-        signal_alert(side, price, atr, notes, smart_money(), earnings_info(), tid)
-        try:                                                                # ⬅️ NEW
-            log_signal(tid, side, score, price, sl, tp1, tp2, atr, rsi,     # ⬅️ NEW
-                       e9, e21, e50, vwap, volx, pdc, pdh, pdl,             # ⬅️ NEW
-                       pmh, pml, orh, orl, tags, now, bucket)               # ⬅️ NEW
-        except Exception as _e: print("log_signal err", _e)                 # ⬅️ NEW
+        try:
+            signal_alert(side, price, atr, notes, smart_money(), earnings_info(), tid)
+        except Exception as e: print("signal_alert err", e)
+        try:
+            log_signal(tid, side, score, price, sl, tp1, tp2, atr, rsi,
+                       e9, e21, e50, vwap, volx, pdc, pdh, pdl,
+                       pmh, pml, orh, orl, tags, now, bucket)
+        except Exception as _e: print("log_signal err", _e)
         st[key]=1; save_json(STATE_FILE, st)
 
     if long_s > short_s:   fire("LONG",  long_s,  tl)
@@ -394,4 +468,7 @@ if __name__ == "__main__":
             except Exception as e: print("err", e)
             time.sleep(60)
     else:
+        if os.getenv("FORCE") != "1" and not _market_open():
+            print(f"Market closed ({datetime.now(NY).strftime('%a %H:%M %Z')}) — skipping.")
+            sys.exit(0)
         run_once()
