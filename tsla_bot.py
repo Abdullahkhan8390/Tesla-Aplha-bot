@@ -4,6 +4,7 @@ import yfinance as yf
 import pandas as pd
 import pytz
 from datetime import datetime, time as dtime, timedelta
+from signal_logger import log_signal, log_close   # ⬅️ NEW
 
 # ============ CONFIG ============
 TICKER              = "TSLA"
@@ -153,7 +154,6 @@ def check_open_trades(price):
     t = load_trades(); updates = []
     for tr in t['trades']:
         if tr['status'] != 'OPEN': continue
-        # expire after 5 days
         try:
             opened = datetime.fromisoformat(tr['opened_at'])
             if (datetime.now(NY) - opened).days > 5:
@@ -181,7 +181,11 @@ def check_open_trades(price):
             elif price <= tr['tp1'] and not tr['tp1_hit']:
                 tr['tp1_hit']=True; tr['sl']=tr['entry']; updates.append(tr)
     save_trades(t)
-    for tr in updates: trade_update_alert(tr)
+    for tr in updates:
+        trade_update_alert(tr)
+        if tr.get("status") == "CLOSED":        # ⬅️ NEW
+            try: log_close(tr)                   # ⬅️ NEW
+            except Exception as _e: print("log_close err", _e)   # ⬅️ NEW
 
 def trade_update_alert(tr):
     if tr['result'] == 'WIN_TP2':
@@ -336,6 +340,10 @@ def run_once():
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
         return
 
+    # 🛡️ MARKET HOURS GUARD — sirf regular session me signal (NEW)
+    if not (dtime(9,35) <= now.time() <= dtime(15,50)):
+        return
+
     # 4) SCORE
     long_s = short_s = 0; tl=[]; ts=[]
     if price>e50: long_s+=1
@@ -366,6 +374,11 @@ def run_once():
         tid = register_trade(side, price, sl, tp1, tp2, atr)
         notes = {"idx": st["sig_count"], "rsi": rsi, "volx": volx, "tags": tags}
         signal_alert(side, price, atr, notes, smart_money(), earnings_info(), tid)
+        try:                                                                # ⬅️ NEW
+            log_signal(tid, side, score, price, sl, tp1, tp2, atr, rsi,     # ⬅️ NEW
+                       e9, e21, e50, vwap, volx, pdc, pdh, pdl,             # ⬅️ NEW
+                       pmh, pml, orh, orl, tags, now, bucket)               # ⬅️ NEW
+        except Exception as _e: print("log_signal err", _e)                 # ⬅️ NEW
         st[key]=1; save_json(STATE_FILE, st)
 
     if long_s > short_s:   fire("LONG",  long_s,  tl)
