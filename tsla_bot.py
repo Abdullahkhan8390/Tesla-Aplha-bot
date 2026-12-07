@@ -481,16 +481,13 @@ def run_once():
     elif short_s > long_s: fire("SHORT", short_s, ts)
 
 if __name__ == "__main__":
+    # ================= DIAGNOSTIC PRINTS =================
+    print(f"=== BOT FIRED === {datetime.now(NY).isoformat()}")
+    print(f"=== NY TIME === {datetime.now(NY).strftime('%a %H:%M %Z')}")
+    print(f"=== MARKET OPEN? === {_market_open()}")
+    print(f"=== MODE === {os.getenv('MODE','normal')} | FORCE === {os.getenv('FORCE','0')}")
+    print(f"=== FILE LOCATION === {os.path.abspath(__file__)}")
+    print("====================================================")
+    # =====================================================
     mode = os.getenv("MODE", "normal")
-    if mode == "stats":
-        send(stats_text())
-    elif os.getenv("LOOP") == "1":
-        while True:
-            try: run_once()
-            except Exception as e: print("err", e)
-            time.sleep(60)
-    else:
-        if os.getenv("FORCE") != "1" and not _market_open():
-            print(f"Market closed ({datetime.now(NY).strftime('%a %H:%M %Z')}) — skipping.")
-            sys.exit(0)
-        run_once()
+    
