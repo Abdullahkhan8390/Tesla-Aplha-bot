@@ -17,6 +17,7 @@ MIN_SCORE           = 6
 SL_ATR              = 1.5
 TP1_ATR             = 3.0
 TP2_ATR             = 5.0
+COOLDOWN_MIN        = 30          # ← NEW: signals ke beech min gap
 TG_TOKEN            = os.environ.get("TG_TOKEN", "")
 TG_CHAT             = os.environ.get("TG_CHAT_ID", "")
 FINNHUB_KEY         = os.environ.get("FINNHUB_KEY", "")
@@ -85,8 +86,16 @@ def intraday():
         print("intraday err", e); return None
 
 def daily():
+    """Returns completed daily bars only (today's partial bar excluded)."""
     try:
         d = yf.Ticker(TICKER).history(period="3mo", interval="1d").dropna()
+        if d is None or d.empty: return None
+        # Exclude today's partial bar → iloc[-1] = YESTERDAY, always
+        try:
+            today = datetime.now(NY).date()
+            d = d[d.index.date < today]
+        except Exception:
+            pass
         return d if not d.empty else None
     except Exception as e:
         print("daily err", e); return None
@@ -116,9 +125,10 @@ def _safe_lvl(s, fn):
         return None
 
 def get_levels(df_today, df_daily):
-    if df_daily is None or len(df_daily) < 2:
+    """df_daily has today excluded, so iloc[-1] = yesterday."""
+    if df_daily is None or len(df_daily) < 1:
         return (None,) * 7
-    prev = df_daily.iloc[-2]
+    prev = df_daily.iloc[-1]
     pdc, pdh, pdl = float(prev["Close"]), float(prev["High"]), float(prev["Low"])
     times = df_today.index.map(lambda t: t.time())
     pre  = df_today[[c < dtime(9,30) for c in times]]
@@ -364,7 +374,6 @@ def run_once():
     if df is None or df.empty:
         print("No intraday data — skipping."); return
 
-    # Fresh data check (holiday/weekend pe spurious signal se bachao)
     if not _fresh(df, now, 30):
         print(f"Stale data (last bar {df.index[-1]}) — skipping."); return
 
@@ -390,7 +399,7 @@ def run_once():
     vol, volma = float(last["Volume"]), float(last["volma"])
     volx = vol/volma if volma else 1
 
-    # 1) OPEN BRIEFING
+    # 1) OPEN BRIEFING (fires once per day via state)
     if dtime(9,25) <= now.time() <= dtime(9,45) and st.get("briefing_date") != str(now.date()):
         try:
             open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
@@ -398,7 +407,7 @@ def run_once():
             st["briefing_date"] = str(now.date()); save_json(STATE_FILE, st)
         except Exception as e: print("briefing err", e)
 
-    # 2) DAILY CLOSE SUMMARY
+    # 2) DAILY CLOSE SUMMARY (fires once per day)
     today = str(now.date())
     if dtime(16,0) <= now.time() <= dtime(16,30) and st.get("eod_date") != today:
         try:
@@ -406,7 +415,7 @@ def run_once():
             st["eod_date"] = today; save_json(STATE_FILE, st)
         except Exception as e: print("eod err", e)
 
-    # 3) SIGNAL CAP
+    # 3) SIGNAL CAP (state-based)
     if st.get("sig_date") != today:
         st["sig_date"], st["sig_count"] = today, 0
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
@@ -416,7 +425,20 @@ def run_once():
     if not (dtime(9,35) <= now.time() <= dtime(15,50)):
         return
 
-    # 4) SCORE
+    # 4) HARD COOLDOWN — trades.json based defense (in case state lost)
+    try:
+        all_trades = load_trades()['trades']
+        open_trades = [t for t in all_trades if t.get('status') == 'OPEN']
+        if open_trades:
+            last_open = open_trades[-1]
+            age_min = (datetime.now(NY) - datetime.fromisoformat(last_open['opened_at'])).total_seconds() / 60
+            if age_min < COOLDOWN_MIN:
+                print(f"Cooldown: {last_open['id']} open {age_min:.0f}min ago < {COOLDOWN_MIN}min — skip.")
+                return
+    except Exception as e:
+        print("cooldown check err", e)
+
+    # 5) SCORE
     long_s = short_s = 0; tl=[]; ts=[]
     if price>e50: long_s+=1
     else:         short_s+=1
