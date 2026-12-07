@@ -1,19 +1,13 @@
 name: TSLA Signal Bot
+
 on:
   schedule:
     - cron: '*/5 13-21 * * 1-5'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Run mode'
-        default: 'normal'
-        type: choice
-        options: ['normal', 'stats']
 
 permissions:
-  contents: write
+  contents: write          # ← ZAROORI: state commit karne ke liye
 
-# 🛡️ PREVENTS overlapping runs — state.json corruption ka fix
 concurrency:
   group: tsla-bot
   cancel-in-progress: false
@@ -21,26 +15,46 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 5      # 🛡️ Agar hang ho, 5 min me auto-kill
+    timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.11'}
-      - run: pip install yfinance pandas requests pytz
-      - name: Run bot
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      - name: Run python tsla_bot.py
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
-          MODE: ${{ github.event.inputs.mode || 'normal' }}
+          MODE: normal
         run: python tsla_bot.py
-      - name: Save state back to repo
+
+      - name: Commit state files back to repo
+        if: always()
         run: |
-          git config user.name "tsla-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git pull --rebase 2>/dev/null || true
-          git add state.json trades.json signals.csv closes.csv 2>/dev/null || true
-          git diff --staged --quiet || git commit -m "auto: state update"
-          git push
-        continue-on-error: true
-        
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for f in state.json trades.json signals.csv closes.csv; do
+            if [ -f "$f" ]; then git add -f "$f"; fi
+          done
+          if ! git diff --staged --quiet; then
+            git commit -m "state update [skip ci]"
+            for i in 1 2 3; do
+              git pull --rebase origin ${{ github.ref_name }} && \
+              git push origin HEAD:${{ github.ref_name }} && break || sleep 5
+            done
+          fi
+          
