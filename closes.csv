@@ -1,0 +1,2 @@
+trade_id,side,opened_at,closed_at,entry,exit_ref,sl,tp1,tp2,result,pnl_r,duration_hours,tp1_hit,tp2_hit,sl_hit,original_atr
+T002,SHORT,2026-12-09T13:16:04.899522-05:00,2026-12-09T14:05:56.773215-05:00,355.41,352.63,356.24,353.74,352.63,WIN_TP2,3.35,0.83,False,True,False,0.56
