@@ -17,6 +17,24 @@
       "closed_at": null,
       "result": null,
       "pnl_r": null
+    },
+    {
+      "id": "T002",
+      "date": "2026-12-09",
+      "side": "SHORT",
+      "entry": 355.41,
+      "sl": 356.24,
+      "tp1": 353.74,
+      "tp2": 352.63,
+      "atr": 0.56,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-09T13:16:04.899522-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
