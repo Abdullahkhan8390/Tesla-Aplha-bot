@@ -27,14 +27,14 @@ NY                  = pytz.timezone("America/New_York")
 PKT                 = pytz.timezone("Asia/Karachi")
 # ================================
 
-# ============ WINDOWS (widened for GH cron delays) ============
-BRIEF_START = dtime(9, 25)     # NY 09:25 = PKT 19:25
-BRIEF_END   = dtime(11, 0)     # NY 11:00 = PKT 21:00  (95 min window)
-EOD_START   = dtime(15, 50)    # NY 15:50 = PKT 01:50
-EOD_END     = dtime(16, 30)    # NY 16:30 = PKT 02:30
-SIG_START   = dtime(9, 35)     # NY 09:35 = PKT 19:35
-SIG_END     = dtime(15, 50)    # NY 15:50 = PKT 01:50
-# ============================================================
+# ============ WINDOWS ============
+BRIEF_START = dtime(9, 25)
+BRIEF_END   = dtime(11, 0)
+EOD_START   = dtime(15, 50)
+EOD_END     = dtime(16, 30)
+SIG_START   = dtime(9, 35)
+SIG_END     = dtime(15, 50)
+# ================================
 
 def send(text):
     if not TG_TOKEN:
@@ -123,7 +123,10 @@ def add_indicators(df):
                     (df["Low"]-c.shift()).abs()], axis=1).max(axis=1)
     df["atr"]   = tr.rolling(14).mean()
     df["volma"] = df["Volume"].rolling(20).mean()
-    df["vwap"]  = (df["Volume"]*(df["High"]+df["Low"]+df["Close"])/3).cumsum() / df["Volume"].cumsum()
+    # ✅ FIX: VWAP resets each trading day (not 5-day cumulative)
+    dates = df.index.date
+    tp = (df["High"]+df["Low"]+df["Close"])/3
+    df["vwap"] = (df["Volume"]*tp).groupby(dates).cumsum() / df["Volume"].groupby(dates).cumsum()
     return df
 
 def _safe_lvl(s, fn):
@@ -134,13 +137,22 @@ def _safe_lvl(s, fn):
         return None
 
 def get_levels(df_today, df_daily):
+    """df_daily has today excluded. df_today is 5-day intraday — filter to TODAY only."""
     if df_daily is None or len(df_daily) < 1:
         return (None,) * 7
     prev = df_daily.iloc[-1]
     pdc, pdh, pdl = float(prev["Close"]), float(prev["High"]), float(prev["Low"])
-    times = df_today.index.map(lambda t: t.time())
-    pre  = df_today[[c < dtime(9,30) for c in times]]
-    orr  = df_today[(times >= dtime(9,30)) & (times < dtime(9,45))]
+
+    # ✅ FIX: filter intraday to TODAY's date only (was leaking 5 days)
+    today_date = datetime.now(NY).date()
+    try:
+        df_only = df_today[df_today.index.date == today_date]
+    except Exception:
+        df_only = df_today
+
+    times = df_only.index.map(lambda t: t.time())
+    pre  = df_only[[c < dtime(9,30) for c in times]]
+    orr  = df_only[(times >= dtime(9,30)) & (times < dtime(9,45))]
     return (pdc, pdh, pdl,
             _safe_lvl(pre["High"], max), _safe_lvl(pre["Low"], min),
             _safe_lvl(orr["High"], max), _safe_lvl(orr["Low"], min))
@@ -407,7 +419,7 @@ def run_once():
     vol, volma = float(last["Volume"]), float(last["volma"])
     volx = vol/volma if volma else 1
 
-    # 1) OPEN BRIEFING — WIDE window (95 min) for GH cron delays
+    # 1) OPEN BRIEFING
     if BRIEF_START <= now.time() <= BRIEF_END and st.get("briefing_date") != str(now.date()):
         try:
             open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
@@ -416,7 +428,7 @@ def run_once():
             print(f"=== BRIEFING SENT @ NY {now.strftime('%H:%M')} ===")
         except Exception as e: print("briefing err", e)
 
-    # 2) DAILY CLOSE SUMMARY — WIDE window
+    # 2) EOD
     today = str(now.date())
     if EOD_START <= now.time() <= EOD_END and st.get("eod_date") != today:
         try:
@@ -425,18 +437,17 @@ def run_once():
             print(f"=== EOD SENT @ NY {now.strftime('%H:%M')} ===")
         except Exception as e: print("eod err", e)
 
-    # 3) SIGNAL CAP (state-based)
+    # 3) SIGNAL CAP
     if st.get("sig_date") != today:
         st["sig_date"], st["sig_count"] = today, 0
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
         print(f"=== SIGNAL CAP REACHED ({st['sig_count']}/{MAX_SIGNALS_PER_DAY}) ===")
         return
 
-    # Market hours guard
     if not (SIG_START <= now.time() <= SIG_END):
         return
 
-    # 4) HARD COOLDOWN — trades.json based defense
+    # 4) COOLDOWN
     try:
         all_trades = load_trades()['trades']
         open_trades = [t for t in all_trades if t.get('status') == 'OPEN']
@@ -467,11 +478,10 @@ def run_once():
     if rsi<45: short_s+=1
     if volx>1.5: long_s+=1; short_s+=1; tl.append("Vol spike"); ts.append("Vol spike")
 
-    # SCORE VISIBILITY
     print(f"=== SCORE === LONG={long_s} | SHORT={short_s} (need {MIN_SCORE})")
     print(f"=== TAGS === L:{tl} | S:{ts}")
-    print(f"=== PRICE ${price:.2f} | PDC ${pdc:.2f} | PDH ${pdh:.2f} | PDL ${pdl:.2f}")
-    print(f"=== IND === RSI {rsi:.1f} | volx {volx:.1f} | ATR {atr:.2f}")
+    print(f"=== PRICE ${price:.2f} | PDH ${pdh:.2f} | PDL ${pdl:.2f} | PMH {_f(pmh)} | PML {_f(pml)} | ORH {_f(orh)} | ORL {_f(orl)}")
+    print(f"=== IND === RSI {rsi:.1f} | volx {volx:.1f} | ATR {atr:.2f} | VWAP ${vwap:.2f}")
 
     bucket = now.strftime("%Y%m%d%H")
     def fire(side, score, tags):
@@ -511,12 +521,7 @@ if __name__ == "__main__":
     print(f"=== PKT TIME === {pk.strftime('%a %d %b %H:%M PKT')}")
     print(f"=== MARKET OPEN? === {_market_open()}")
     print(f"=== MODE === {os.getenv('MODE','normal')} | FORCE === {os.getenv('FORCE','0')}")
-    print(f"=== WINDOWS ===")
-    print(f"    Briefing: NY {BRIEF_START.strftime('%H:%M')}-{BRIEF_END.strftime('%H:%M')} = PKT 19:25-21:00")
-    print(f"    Signals:  NY {SIG_START.strftime('%H:%M')}-{SIG_END.strftime('%H:%M')} = PKT 19:35-01:50")
-    print(f"    EOD:      NY {EOD_START.strftime('%H:%M')}-{EOD_END.strftime('%H:%M')} = PKT 01:50-02:30")
     print("====================================================")
-
     mode = os.getenv("MODE", "normal")
 
     if mode == "stats":
@@ -528,7 +533,6 @@ if __name__ == "__main__":
             time.sleep(60)
     else:
         if os.getenv("FORCE") != "1" and not _market_open():
-            print("=== SKIP: Market closed — kuch nahi fire hoga ===")
-            print("=== Next window: PKT 19:25 (briefing) / 19:35 (signals) ===")
+            print("=== SKIP: Market closed ===")
             sys.exit(0)
         run_once()
