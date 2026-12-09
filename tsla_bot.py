@@ -17,14 +17,24 @@ MIN_SCORE           = 6
 SL_ATR              = 1.5
 TP1_ATR             = 3.0
 TP2_ATR             = 5.0
-COOLDOWN_MIN        = 30          # ← NEW: signals ke beech min gap
+COOLDOWN_MIN        = 30
 TG_TOKEN            = os.environ.get("TG_TOKEN", "")
 TG_CHAT             = os.environ.get("TG_CHAT_ID", "")
 FINNHUB_KEY         = os.environ.get("FINNHUB_KEY", "")
 STATE_FILE          = "state.json"
 TRADES_FILE         = "trades.json"
 NY                  = pytz.timezone("America/New_York")
+PKT                 = pytz.timezone("Asia/Karachi")
 # ================================
+
+# ============ WINDOWS (widened for GH cron delays) ============
+BRIEF_START = dtime(9, 25)     # NY 09:25 = PKT 19:25
+BRIEF_END   = dtime(11, 0)     # NY 11:00 = PKT 21:00  (95 min window)
+EOD_START   = dtime(15, 50)    # NY 15:50 = PKT 01:50
+EOD_END     = dtime(16, 30)    # NY 16:30 = PKT 02:30
+SIG_START   = dtime(9, 35)     # NY 09:35 = PKT 19:35
+SIG_END     = dtime(15, 50)    # NY 15:50 = PKT 01:50
+# ============================================================
 
 def send(text):
     if not TG_TOKEN:
@@ -90,7 +100,6 @@ def daily():
     try:
         d = yf.Ticker(TICKER).history(period="3mo", interval="1d").dropna()
         if d is None or d.empty: return None
-        # Exclude today's partial bar → iloc[-1] = YESTERDAY, always
         try:
             today = datetime.now(NY).date()
             d = d[d.index.date < today]
@@ -125,7 +134,6 @@ def _safe_lvl(s, fn):
         return None
 
 def get_levels(df_today, df_daily):
-    """df_daily has today excluded, so iloc[-1] = yesterday."""
     if df_daily is None or len(df_daily) < 1:
         return (None,) * 7
     prev = df_daily.iloc[-1]
@@ -393,39 +401,42 @@ def run_once():
     last = df.iloc[-1]
     atr, rsi = float(last["atr"]), float(last["rsi"])
     if pd.isna(atr) or pd.isna(rsi) or atr <= 0:
-        print("Indicators not ready (insufficient bars) — skipping."); return
+        print("Indicators not ready — skipping."); return
     e9, e21, e50 = float(last["ema9"]), float(last["ema21"]), float(last["ema50"])
     vwap = float(last["vwap"])
     vol, volma = float(last["Volume"]), float(last["volma"])
     volx = vol/volma if volma else 1
 
-    # 1) OPEN BRIEFING (fires once per day via state)
-    if dtime(9,25) <= now.time() <= dtime(9,45) and st.get("briefing_date") != str(now.date()):
+    # 1) OPEN BRIEFING — WIDE window (95 min) for GH cron delays
+    if BRIEF_START <= now.time() <= BRIEF_END and st.get("briefing_date") != str(now.date()):
         try:
             open_briefing(price, pdc, pdh, pdl, pmh, pml, orh, orl,
                           earnings_info(), news_today(), smart_money())
             st["briefing_date"] = str(now.date()); save_json(STATE_FILE, st)
+            print(f"=== BRIEFING SENT @ NY {now.strftime('%H:%M')} ===")
         except Exception as e: print("briefing err", e)
 
-    # 2) DAILY CLOSE SUMMARY (fires once per day)
+    # 2) DAILY CLOSE SUMMARY — WIDE window
     today = str(now.date())
-    if dtime(16,0) <= now.time() <= dtime(16,30) and st.get("eod_date") != today:
+    if EOD_START <= now.time() <= EOD_END and st.get("eod_date") != today:
         try:
             send(stats_text().replace("TSLA BOT STATS","TSLA — MARKET CLOSE SUMMARY"))
             st["eod_date"] = today; save_json(STATE_FILE, st)
+            print(f"=== EOD SENT @ NY {now.strftime('%H:%M')} ===")
         except Exception as e: print("eod err", e)
 
     # 3) SIGNAL CAP (state-based)
     if st.get("sig_date") != today:
         st["sig_date"], st["sig_count"] = today, 0
     if st["sig_count"] >= MAX_SIGNALS_PER_DAY:
+        print(f"=== SIGNAL CAP REACHED ({st['sig_count']}/{MAX_SIGNALS_PER_DAY}) ===")
         return
 
     # Market hours guard
-    if not (dtime(9,35) <= now.time() <= dtime(15,50)):
+    if not (SIG_START <= now.time() <= SIG_END):
         return
 
-    # 4) HARD COOLDOWN — trades.json based defense (in case state lost)
+    # 4) HARD COOLDOWN — trades.json based defense
     try:
         all_trades = load_trades()['trades']
         open_trades = [t for t in all_trades if t.get('status') == 'OPEN']
@@ -433,7 +444,7 @@ def run_once():
             last_open = open_trades[-1]
             age_min = (datetime.now(NY) - datetime.fromisoformat(last_open['opened_at'])).total_seconds() / 60
             if age_min < COOLDOWN_MIN:
-                print(f"Cooldown: {last_open['id']} open {age_min:.0f}min ago < {COOLDOWN_MIN}min — skip.")
+                print(f"=== COOLDOWN: {last_open['id']} open {age_min:.0f}min ago < {COOLDOWN_MIN}min ===")
                 return
     except Exception as e:
         print("cooldown check err", e)
@@ -456,6 +467,12 @@ def run_once():
     if rsi<45: short_s+=1
     if volx>1.5: long_s+=1; short_s+=1; tl.append("Vol spike"); ts.append("Vol spike")
 
+    # SCORE VISIBILITY
+    print(f"=== SCORE === LONG={long_s} | SHORT={short_s} (need {MIN_SCORE})")
+    print(f"=== TAGS === L:{tl} | S:{ts}")
+    print(f"=== PRICE ${price:.2f} | PDC ${pdc:.2f} | PDH ${pdh:.2f} | PDL ${pdl:.2f}")
+    print(f"=== IND === RSI {rsi:.1f} | volx {volx:.1f} | ATR {atr:.2f}")
+
     bucket = now.strftime("%Y%m%d%H")
     def fire(side, score, tags):
         if score < MIN_SCORE: return
@@ -469,6 +486,7 @@ def run_once():
         notes = {"idx": st["sig_count"], "rsi": rsi, "volx": volx, "tags": tags}
         try:
             signal_alert(side, price, atr, notes, smart_money(), earnings_info(), tid)
+            print(f"=== SIGNAL FIRED {side} {tid} @ ${price:.2f} ===")
         except Exception as e: print("signal_alert err", e)
         try:
             log_signal(tid, side, score, price, sl, tp1, tp2, atr, rsi,
@@ -477,17 +495,40 @@ def run_once():
         except Exception as _e: print("log_signal err", _e)
         st[key]=1; save_json(STATE_FILE, st)
 
-    if long_s > short_s:   fire("LONG",  long_s,  tl)
-    elif short_s > long_s: fire("SHORT", short_s, ts)
+    if long_s > short_s:
+        print(f"=== {'FIRE' if long_s>=MIN_SCORE else 'SKIP'} LONG (score {long_s}) ===")
+        fire("LONG",  long_s,  tl)
+    elif short_s > long_s:
+        print(f"=== {'FIRE' if short_s>=MIN_SCORE else 'SKIP'} SHORT (score {short_s}) ===")
+        fire("SHORT", short_s, ts)
+    else:
+        print("=== SKIP — LONG == SHORT (tie) ===")
 
 if __name__ == "__main__":
-    # ================= DIAGNOSTIC PRINTS =================
-    print(f"=== BOT FIRED === {datetime.now(NY).isoformat()}")
-    print(f"=== NY TIME === {datetime.now(NY).strftime('%a %H:%M %Z')}")
+    now = datetime.now(NY)
+    pk = now.astimezone(PKT)
+    print(f"=== NY TIME === {now.strftime('%a %d %b %H:%M %Z')}")
+    print(f"=== PKT TIME === {pk.strftime('%a %d %b %H:%M PKT')}")
     print(f"=== MARKET OPEN? === {_market_open()}")
     print(f"=== MODE === {os.getenv('MODE','normal')} | FORCE === {os.getenv('FORCE','0')}")
-    print(f"=== FILE LOCATION === {os.path.abspath(__file__)}")
+    print(f"=== WINDOWS ===")
+    print(f"    Briefing: NY {BRIEF_START.strftime('%H:%M')}-{BRIEF_END.strftime('%H:%M')} = PKT 19:25-21:00")
+    print(f"    Signals:  NY {SIG_START.strftime('%H:%M')}-{SIG_END.strftime('%H:%M')} = PKT 19:35-01:50")
+    print(f"    EOD:      NY {EOD_START.strftime('%H:%M')}-{EOD_END.strftime('%H:%M')} = PKT 01:50-02:30")
     print("====================================================")
-    # =====================================================
+
     mode = os.getenv("MODE", "normal")
-    
+
+    if mode == "stats":
+        send(stats_text())
+    elif os.getenv("LOOP") == "1":
+        while True:
+            try: run_once()
+            except Exception as e: print("err", e)
+            time.sleep(60)
+    else:
+        if os.getenv("FORCE") != "1" and not _market_open():
+            print("=== SKIP: Market closed — kuch nahi fire hoga ===")
+            print("=== Next window: PKT 19:25 (briefing) / 19:35 (signals) ===")
+            sys.exit(0)
+        run_once()
