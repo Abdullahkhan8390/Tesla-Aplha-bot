@@ -89,6 +89,24 @@
       "closed_at": "2026-12-10T11:06:03.220882-05:00",
       "result": "LOSS",
       "pnl_r": -1.0
+    },
+    {
+      "id": "T006",
+      "date": "2026-12-10",
+      "side": "SHORT",
+      "entry": 347.3,
+      "sl": 348.82,
+      "tp1": 344.25,
+      "tp2": 342.22,
+      "atr": 1.01,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-10T13:31:38.785888-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
