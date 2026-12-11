@@ -135,14 +135,14 @@
       "tp1": 337.89,
       "tp2": 333.42,
       "atr": 2.24,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-11T10:21:05.531856-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-11T11:31:35.755255-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     },
     {
       "id": "T009",
@@ -153,14 +153,14 @@
       "tp1": 340.19,
       "tp2": 337.09,
       "atr": 1.55,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-11T11:05:49.665968-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-11T11:31:35.755275-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     }
   ]
 }
