@@ -179,6 +179,24 @@
       "closed_at": "2026-12-14T09:55:51.372290-05:00",
       "result": "LOSS",
       "pnl_r": -1.0
+    },
+    {
+      "id": "T011",
+      "date": "2026-12-14",
+      "side": "LONG",
+      "entry": 364.55,
+      "sl": 360.38,
+      "tp1": 372.87,
+      "tp2": 378.42,
+      "atr": 2.78,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-14T10:01:41.863350-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
