@@ -243,14 +243,14 @@
       "tp1": 383.73,
       "tp2": 388.88,
       "atr": 2.58,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-15T10:06:06.370783-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-15T10:25:57.885669-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     }
   ]
 }
