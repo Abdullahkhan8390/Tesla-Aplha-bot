@@ -521,6 +521,24 @@
       "closed_at": null,
       "result": null,
       "pnl_r": null
+    },
+    {
+      "id": "T030",
+      "date": "2026-12-22",
+      "side": "LONG",
+      "entry": 392.64,
+      "sl": 391.57,
+      "tp1": 394.77,
+      "tp2": 396.2,
+      "atr": 0.71,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-22T14:05:58.224237-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
