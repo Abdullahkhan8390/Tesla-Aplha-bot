@@ -513,14 +513,14 @@
       "tp1": 393.89,
       "tp2": 395.23,
       "atr": 0.67,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-22T13:35:55.586585-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-23T10:41:05.673136-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     },
     {
       "id": "T030",
