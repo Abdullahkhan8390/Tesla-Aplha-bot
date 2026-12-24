@@ -593,6 +593,24 @@
       "closed_at": "2026-12-23T14:21:04.869093-05:00",
       "result": "LOSS",
       "pnl_r": -1.0
+    },
+    {
+      "id": "T034",
+      "date": "2026-12-24",
+      "side": "SHORT",
+      "entry": 394.16,
+      "sl": 395.4,
+      "tp1": 391.69,
+      "tp2": 390.04,
+      "atr": 0.82,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-24T10:55:55.531761-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
