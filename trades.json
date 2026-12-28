@@ -665,6 +665,24 @@
       "closed_at": null,
       "result": null,
       "pnl_r": null
+    },
+    {
+      "id": "T038",
+      "date": "2026-12-28",
+      "side": "SHORT",
+      "entry": 382.32,
+      "sl": 385.14,
+      "tp1": 376.68,
+      "tp2": 372.92,
+      "atr": 1.88,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-28T10:16:11.513064-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
