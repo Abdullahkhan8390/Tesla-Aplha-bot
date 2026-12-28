@@ -647,6 +647,24 @@
       "closed_at": "2026-12-28T09:31:29.894834-05:00",
       "result": "WIN_TP2",
       "pnl_r": 3.32
+    },
+    {
+      "id": "T037",
+      "date": "2026-12-28",
+      "side": "SHORT",
+      "entry": 382.34,
+      "sl": 384.72,
+      "tp1": 377.58,
+      "tp2": 374.4,
+      "atr": 1.59,
+      "status": "OPEN",
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "opened_at": "2026-12-28T09:46:09.117976-05:00",
+      "closed_at": null,
+      "result": null,
+      "pnl_r": null
     }
   ]
 }
