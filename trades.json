@@ -675,14 +675,14 @@
       "tp1": 376.68,
       "tp2": 372.92,
       "atr": 1.88,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-28T10:16:11.513064-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-28T15:55:51.049335-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     },
     {
       "id": "T039",
