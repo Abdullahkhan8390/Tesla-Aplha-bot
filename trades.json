@@ -657,14 +657,14 @@
       "tp1": 377.58,
       "tp2": 374.4,
       "atr": 1.59,
-      "status": "OPEN",
+      "status": "CLOSED",
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
+      "sl_hit": true,
       "opened_at": "2026-12-28T09:46:09.117976-05:00",
-      "closed_at": null,
-      "result": null,
-      "pnl_r": null
+      "closed_at": "2026-12-28T13:51:20.004265-05:00",
+      "result": "LOSS",
+      "pnl_r": -1.0
     },
     {
       "id": "T038",
